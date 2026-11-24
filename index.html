@@ -865,6 +865,17 @@ function plStatus(p){
 
 /* ================= Sinkron log scan ================= */
 function queueEv(e){APP.pending.push(e); if(APP.pending.length>=CFG.flushMax) flush(); else if(!APP.flushT) APP.flushT=setTimeout(flush,CFG.flushMs);}
+/* Scan yang gagal terkirim disimpan per PL di perangkat, lalu dikirim ulang (tanpa dobel: dicek lewat id scan). */
+function failedGet(pl){return lsGet('pchk_failed_'+pl)||[];}
+function failedAdd(pl,evs){var a=failedGet(pl), m={}; a.forEach(function(e){m[e.id]=1;}); evs.forEach(function(e){if(!m[e.id]){a.push(e);m[e.id]=1;}}); lsSet('pchk_failed_'+pl,a);}
+function failedClear(pl){try{localStorage.removeItem('pchk_failed_'+pl);}catch(e){}}
+var NET_ERR={'unavailable':1,'deadline-exceeded':1,'resource-exhausted':1,'internal':1,'aborted':1,'cancelled':1,'unknown':1};
+function resendFailed(){
+  var pl=APP.pl; if(!pl) return Promise.resolve(); var a=failedGet(pl); if(!a.length) return Promise.resolve();
+  failedClear(pl); var m={}; APP.pending.forEach(function(e){m[e.id]=1;});
+  APP.pending=a.filter(function(e){return !m[e.id];}).concat(APP.pending);
+  return flush();
+}
 function flush(){
   clearTimeout(APP.flushT); APP.flushT=null;
   if(!APP.pending.length||!APP.pl) return Promise.resolve();
@@ -872,10 +883,21 @@ function flush(){
   APP.syncState='sending'; paintSync();
   var done=false;
   setTimeout(function(){ if(!done){APP.syncState='offline';paintSync();} },3000);
-  return DB.pushEvents(pl,evs).then(function(){done=true;APP.syncState='ok';paintSync();},function(err){
+  var ok=function(){done=true;APP.syncState='ok';paintSync(); if(APP.pl===pl&&failedGet(pl).length) setTimeout(resendFailed,500);};
+  return DB.pushEvents(pl,evs).then(ok,function(err){
+    var code=(err&&err.code)||'';
+    // already-exists = kiriman yang sama sudah tercatat di server (balasan server sempat hilang lalu dicoba ulang). Bukan data hilang.
+    if(code==='already-exists'){ ok(); return; }
     done=true; APP.syncState='error'; paintSync();
-    lsSet('pchk_failed_'+pl,(lsGet('pchk_failed_'+pl)||[]).concat(evs));
-    block({cls:'err',title:'Log scan gagal tersimpan ke server',lines:[(err&&err.code)||String(err),'Kemungkinan kunci PL sudah lepas (tidak aktif > 30 menit) atau akun dinonaktifkan.','Kembali ke daftar lalu buka PL lagi. Scan yang gagal disimpan di perangkat ini.'],ack:'Mengerti'});
+    failedAdd(pl,evs);
+    if(NET_ERR[code]||!navigator.onLine){
+      clearTimeout(APP.retryT); APP.retryT=setTimeout(function(){ if(APP.pl===pl) resendFailed(); },15000);
+      flag({cls:'warn',title:'Koneksi ke server terganggu',lines:[code||'offline',failedGet(pl).length+' scan tersimpan di perangkat dan akan dikirim ulang otomatis.','Scan bisa dilanjutkan.']});
+      return;
+    }
+    block({cls:'err',title:'Log scan gagal tersimpan ke server',lines:[code||String(err),
+      code==='permission-denied'?'Kunci PL ini sudah tidak dipegang akun ini (tidak aktif > 30 menit, dibuka checker lain, atau akun dinonaktifkan).':'Server menolak penyimpanan.',
+      failedGet(pl).length+' scan tersimpan di perangkat dan otomatis dikirim ulang saat PL ini dibuka lagi.','Kembali ke daftar lalu buka PL ini lagi.']});
   });
 }
 function paintSync(){
@@ -1221,7 +1243,7 @@ function vList(){
   });
   var top=topbar('<div class="tsearch has-search">'+ICON.search+'<label class="sr" for="q">Cari picking list</label><input id="q" value="'+esc(APP.q)+'" placeholder="Scan / ketik No. PL, OR, atau customer lalu Enter"></div>');
   var fName=PLF_NAME[APP.filter]||'';
-  var h='<div class="crumb">Operasional <span>/</span> '+(fName?'<button type="button" class="link" data-nav="list">Picking List</button> <span>/</span> <b>'+esc(fName)+'</b>':'<b>Picking List</b>')+'</div>';
+  var h=(APP.listNote?'<div class="note" style="background:var(--warn-soft);color:var(--warn);margin-bottom:12px;display:flex;gap:10px;align-items:center;justify-content:space-between"><span>'+esc(APP.listNote)+'</span><button type="button" class="btn sm" id="bListNote">Tutup</button></div>':'')+'<div class="crumb">Operasional <span>/</span> '+(fName?'<button type="button" class="link" data-nav="list">Picking List</button> <span>/</span> <b>'+esc(fName)+'</b>':'<b>Picking List</b>')+'</div>';
   h+='<div class="doc-head"><div><h1>'+(fName?'Picking List · '+esc(fName):'Picking List')+'</h1><div class="muted">'+(fName?nf(rows.length)+' dari ':'')+APP.pls.length+' picking list aktif · Gudang '+esc((APP.pls[0]&&APP.pls[0].wh)||'-')+' · sinkron dari SAP</div></div>'+
     '<div class="doc-act"><button type="button" class="btn" id="bRefresh">'+IC2.sync+'Refresh data</button><button type="button" class="btn" id="bExport">'+IC2.xls+'Export Excel</button></div></div>';
   if(APP.plsErr) h+='<div class="note" style="background:var(--err-soft);color:var(--err);margin-bottom:12px">'+esc(APP.plsErr)+'</div>';
@@ -1792,6 +1814,11 @@ async function openPl(id){
   }catch(e){ toast('Gagal mengunci PL: '+(e.code||e.message)+'. Pastikan ada koneksi.'); return; }
   var evs=[];
   try{ evs=await DB.loadEvents(id); }catch(e){ toast('Gagal memuat log scan: '+(e.code||e.message)); }
+  // buang scan dobel (id sama) bila pernah terkirim dua kali
+  var seen={}; evs=evs.filter(function(e){ if(!e.id) return true; if(seen[e.id]) return false; seen[e.id]=1; return true; });
+  // scan yang dulu gagal terkirim dari perangkat ini: gabungkan yang belum ada di server, lalu kirim ulang
+  var loc=failedGet(id).filter(function(e){return !seen[e.id];}); failedClear(id);
+  if(loc.length){ evs=evs.concat(loc).sort(function(a,b){return a.t-b.t;}); }
   var s=sess(id); s.events=evs; s.submitted=false; migrateLineRefs(p,s);
   syncBusy(p);   // rapikan status lama: "Sedang dicek" tanpa scan aktif -> Belum dicek
   s.startedAt=evs.length?evs[0].t:null;
@@ -1801,8 +1828,22 @@ async function openPl(id){
   if(APP.unsubPl) APP.unsubPl();
   APP.unsubPl=DB.watchPl(id,function(d){ if(APP.plHash&&d.hash&&d.hash!==APP.plHash&&!APP.plChanged){APP.plChanged=true; if(APP.view==='scan')render();} });
   startHeartbeat();
-  if(evs.length) setFb({cls:'ok',title:'Melanjutkan sesi',lines:[okEvents(s).length+' scan sebelumnya dimuat.']});
+  if(evs.length) setFb({cls:'ok',title:'Melanjutkan sesi',lines:[okEvents(s).length+' scan sebelumnya dimuat.'].concat(loc.length?[loc.length+' scan yang tertunda di perangkat ini sedang dikirim ulang.']:[])});
+  tabAnnounce(id);
   render(); window.scrollTo(0,0);
+  if(loc.length){ APP.pending=loc.concat(APP.pending); flush(); }
+}
+/* Satu PL hanya boleh terbuka di satu tab: tab yang terakhir membuka yang dipakai. */
+var TAB_ID=Math.random().toString(36).slice(2), TABCH=null;
+try{ if(window.BroadcastChannel){ TABCH=new BroadcastChannel('pchk-tabs'); TABCH.onmessage=function(m){ var d=m.data||{};
+  if(d.t==='open'&&d.tab!==TAB_ID&&APP.pl&&String(APP.pl)===String(d.pl)&&(APP.view==='scan'||APP.view==='sum')) closeByOtherTab(d.pl); }; } }catch(e){}
+function tabAnnounce(pl){ try{ if(TABCH) TABCH.postMessage({t:'open',pl:String(pl),tab:TAB_ID}); }catch(e){} }
+function closeByOtherTab(pl){
+  flush(); camStop(); stopHeartbeat();      // kunci TIDAK dilepas: dipakai tab lain dengan akun yang sama
+  if(APP.unsubPl){APP.unsubPl();APP.unsubPl=null;}
+  APP.view='list'; APP.fb=null; APP.blocked=null; APP.pl=null;
+  APP.listNote='PL '+pl+' dibuka di tab lain, jadi ditutup di tab ini supaya scan tidak tercatat dari dua tempat. Lanjutkan di tab yang terakhir dibuka.';
+  render();
 }
 function leavePl(){
   var pl=APP.pl&&plById(APP.pl), s=pl&&sess(pl.pl);
@@ -2287,6 +2328,7 @@ function bind(){
     if(APP.modal&&APP.modal.type==='export') bindModal();
     var q=$('#q'); if(q){ q.addEventListener('input',function(){APP.q=q.value; var pos=q.selectionStart; render(); var q2=$('#q'); q2.focus(); try{q2.setSelectionRange(pos,pos);}catch(e){}});
       q.addEventListener('keydown',function(e){ if(e.key==='Enter'){ var v=q.value.trim(); var p=plById(v)||APP.pls.filter(function(x){return (x.ors||[]).indexOf(v)>=0;})[0]; if(p) openPl(p.pl); else toast('PL '+v+' tidak ditemukan.'); }}); }
+    on('bListNote','click',function(){APP.listNote='';render();});
     each('[data-sapf]',function(b){b.addEventListener('click',function(){APP.sapF=b.getAttribute('data-sapf');render();});});
     each('[data-pl]',function(b){b.addEventListener('click',function(){openPl(b.getAttribute('data-pl'));});});
     each('[data-unlock]',function(b){b.addEventListener('click',function(ev){ev.stopPropagation(); var id=b.getAttribute('data-unlock');
@@ -2419,6 +2461,7 @@ window.addEventListener('pagehide',function(){ flush(); });
 })();
 
 /* hook untuk diagnosa dari console browser (read-only use) */
+window.addEventListener('online',function(){ if(APP.pl) setTimeout(resendFailed,1000); });
 document.addEventListener('keydown',function(e){
   var a=document.activeElement, tag=a&&a.tagName; if(e.ctrlKey||e.metaKey||e.altKey) return;
   if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||APP.modal) return;
