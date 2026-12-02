@@ -1824,7 +1824,7 @@ async function openPl(id){
   s.startedAt=evs.length?evs[0].t:null;
   s.palet=evs.reduce(function(m,e){return Math.max(m,e.palet||1);},1); s.palCount=Math.max(s.palCount||1,s.palet);
   APP.pl=id; APP.view='scan'; APP.itemFilter='all'; APP.palView='all'; APP.logPal='all'; APP.logSel=null; APP.logOpen=false; APP.logAll={}; APP.pvSel=null; APP.pvOpen=false; APP.iq=''; APP.iqFocus=false; APP.fb=null; APP.blocked=null; APP.lastLine=null; APP.lastRaw=''; APP.plChanged=false; APP.plHash=p.hash||null;
-  var st=plStats(p); APP.mode=(st.looseLines>p.lines.length*CFG.ecerSuggestRatio)?'pcs':'ctn';
+  APP.mode='ctn';   // default selalu Karton: input ecer hanya muncul kalau mode Ecer / tombol Input ecer diklik
   if(APP.unsubPl) APP.unsubPl();
   APP.unsubPl=DB.watchPl(id,function(d){ if(APP.plHash&&d.hash&&d.hash!==APP.plHash&&!APP.plChanged){APP.plChanged=true; if(APP.view==='scan')render();} });
   startHeartbeat();
