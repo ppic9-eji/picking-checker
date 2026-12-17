@@ -533,6 +533,24 @@ kbd{display:inline-block;min-width:18px;padding:0 5px;margin:0 2px;border:1px so
 .hd-r .neg{color:var(--err)}.hd-r .pos{color:var(--warn)}
 .hd-e{font-size:13px;padding:4px 0}
 .hd-act{margin-top:16px;display:flex;gap:8px}
+.hpals{display:flex;flex-direction:column;gap:8px}
+.hpal{border:1px solid var(--line);border-radius:10px;background:var(--card,#fff);overflow:hidden}
+.hpal>summary{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:9px 12px;cursor:pointer;list-style:none;background:var(--bg);font-size:13px}
+.hpal>summary::-webkit-details-marker{display:none}
+.hpal>summary::before{content:"";width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s;flex:0 0 auto}
+.hpal[open]>summary::before{transform:rotate(45deg)}
+.hpal>summary:focus-visible{outline:2px solid #D97706;outline-offset:-2px}
+.hpal-n{font-weight:600;margin-right:auto}
+.hpal-m{color:var(--muted);font-size:12px;text-align:right}
+.hpal-r{padding:8px 12px;border-bottom:1px solid var(--line)}
+.hpal-r:last-child{border-bottom:0}
+.hpal-r.bad{background:var(--err-soft)}
+.hpal-r.pv-bd{background:#FFFBEB}
+.hpal-q{display:flex;flex-direction:column;align-items:flex-end;white-space:nowrap;gap:2px}
+.hpal .hd-e{padding:8px 12px}
+.hd-arc{margin-top:14px}
+.hsrc{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:-4px 0 12px;font-size:13px}
+.hsrc select{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card,#fff);color:inherit}
 .hinline{display:none;padding:12px 16px 16px;background:#FFFCF2;border-bottom:1px solid #F4D58A}
 @container (max-width: 760px){.hhead,.hrow{grid-template-columns:84px minmax(120px,1fr) 110px 70px}.hc-chk,.hc-rej{display:none}}
 @container (max-width: 470px){.hhead,.hrow{grid-template-columns:minmax(0,1fr) 92px}.hc-t,.hc-ctn{display:none}}
@@ -548,6 +566,14 @@ kbd{display:inline-block;min-width:18px;padding:0 5px;margin:0 2px;border:1px so
 .pvs{display:grid;grid-template-columns:70px minmax(0,1.2fr) minmax(0,1fr) 80px 70px;gap:10px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line);font-size:13px}
 .pvs:last-child{border-bottom:0}
 @container (max-width: 560px){.pvs{grid-template-columns:56px minmax(0,1fr) 64px;}.pvs>span:nth-child(3),.pvs>span:nth-child(4){display:none}}
+.vmodal:focus{outline:none}
+.vopt{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;padding:14px 16px;margin-top:10px;border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit;cursor:pointer}
+.vopt b{font-weight:600;font-size:15px;color:var(--ink)}
+.vopt span{font-size:13px;color:var(--muted)}
+.vopt:hover,.vopt:focus-visible{border-color:var(--pri);background:var(--pri-soft);outline:none}
+.lrow-void .d1{color:var(--muted);text-decoration:line-through;text-decoration-color:rgba(90,107,133,.5)}
+.lvoid{color:var(--warn);font-weight:600}
+.lrow-void .c-batch{color:var(--muted)}
 </style>
 </head>
 <body>
@@ -573,7 +599,10 @@ var CFG = {
   flushMax: 15,           // atau tiap 15 event
   heartbeatMs: 5 * 60 * 1000,
   lockTtlMs: 30 * 60 * 1000,
-  ecerSuggestRatio: 0.5
+  ecerSuggestRatio: 0.5,
+  // URL Web App GAS (PickChecker_WebApp.gs) untuk membaca file "Picking Checker - Arsip yyyy-MM" di menu History > Arsip.
+  // Isi setelah Deploy > New deployment > Web app (Execute as: Me, Who has access: Anyone). Kosong = tombol Arsip memberi pesan.
+  archiveUrl: ''
 };
 
 /* ================= Adapter Firebase ================= */
@@ -706,6 +735,8 @@ async function makeFirebaseDB() {
       }
       return out;
     },
+    /** Token login Firebase (dikirim ke Web App arsip untuk membuktikan yang meminta adalah checker aktif). */
+    idToken: function () { return auth.currentUser ? auth.currentUser.getIdToken() : Promise.reject(new Error('belum login')); },
     me: function () { return me; }
   };
 }
@@ -1002,11 +1033,29 @@ function undo(){
   var e=c[c.length-1], l=pl.lines.filter(function(x){return lineKey(x)===e.line;})[0];
   voidEvents(pl,s,[e],'Dibatalkan: '+(e.res==='OK'?(e.kind==='ctn'?'1 karton':nf(e.pcs)+' pcs'):'scan ditolak ('+(REJ_NAME[e.res]||e.res)+')')+' · '+evName(e,l));
 }
-/** Batalkan event (append UNDO, riwayat asli tetap ada di server). */
+/* Pembatalan scan WAJIB diberi alasan. Scan asli tidak dihapus: tetap tercatat sebagai "dibatalkan" di log,
+   ringkasan, hasil cek (History), Excel dan Spreadsheet. */
+var VOID_WHY={back:'Barang dikembalikan',dup:'Lebih scan saja'};
+function voidWhyName(w){return VOID_WHY[w]||'Tanpa keterangan';}
+/** Daftar scan yang dibatalkan: [{e: scan asli, u: event pembatalan}] */
+function voidedOf(s){
+  var byId={}, out=[]; s.events.forEach(function(e){byId[e.id]=e;});
+  s.events.forEach(function(u){ if(u.res!=='UNDO'||!u.ref) return; var e=byId[u.ref]; if(e&&e.res!=='UNDO') out.push({e:e,u:u}); });
+  return out;
+}
+/** Minta alasan dulu (modal), baru batalkan. */
 function voidEvents(pl,s,list,msg){
   if(!list.length){toast('Tidak ada yang perlu dihapus.');return;}
-  list.forEach(function(e){ logEv(s,{res:'UNDO',ref:e.id,line:e.line}); });
-  APP.fb=null; APP.confirm=null; syncBusy(pl); toast(msg); render(); focusScan();
+  APP.confirm=null; APP.modal={type:'void',ids:list.map(function(e){return e.id;}),msg:msg};
+  render();
+  setTimeout(function(){var m=document.querySelector('.modal'); if(m) m.focus();},30);
+}
+function doVoid(why){
+  var m=APP.modal; if(!m||m.type!=='void') return;
+  var pl=plById(APP.pl), s=sess(pl.pl), u=undoneSet(s), ids={}; m.ids.forEach(function(id){ids[id]=1;});
+  var list=s.events.filter(function(e){return ids[e.id]&&!u[e.id];});
+  list.forEach(function(e){ logEv(s,{res:'UNDO',ref:e.id,line:e.line,why:why}); });
+  APP.modal=null; APP.fb=null; APP.confirm=null; syncBusy(pl); toast(m.msg+' · '+voidWhyName(why)); render(); focusScan();
 }
 /** Reset satu item: batalkan semua scan diterima & ditolak untuk baris itu. */
 function resetLine(k){
@@ -1443,6 +1492,17 @@ function vSum(){
       '<span class="mono" style="font-size:13px">'+esc(l.batch)+'</span><span class="r c-tgt mono" style="font-size:13px;color:var(--warn)">'+esc(bdText(bdm[lineKey(l)]))+'</span><span></span><span></span></div>'; });
     h+='</section>';
   }
+  var vds=voidedOf(s);
+  if(vds.length){
+    var vb=vds.filter(function(x){return x.u.why==='back';}).length, vdup=vds.filter(function(x){return x.u.why==='dup';}).length;
+    h+='<section class="card" style="overflow:hidden"><h2 class="sec-t">Scan dibatalkan · '+vds.length+'</h2>'+
+      '<div class="iqinfo" style="background:var(--warn-soft);color:var(--warn)">'+nf(vb)+' barang dikembalikan · '+nf(vdup)+' lebih scan saja'+(vds.length-vb-vdup?' · '+(vds.length-vb-vdup)+' tanpa keterangan':'')+'. Tidak dihitung, tapi tetap tercatat di hasil cek.</div>';
+    vds.slice(-100).reverse().forEach(function(x){ var e=x.e, l=lineOfEvent(pl,e);
+      h+='<div style="display:grid;grid-template-columns:76px minmax(0,1fr) minmax(0,180px);gap:10px;padding:9px 14px;border-bottom:1px solid var(--line2);font-size:13px"><span class="muted">'+hhmm(x.u.t)+'</span>'+
+        '<div style="min-width:0"><div class="ell" style="font-weight:500">'+esc(evName(e,l))+'</div><div class="mono ell muted" style="font-size:12px">'+esc((e.code||'')+' · '+(e.batch||'-'))+' · '+(e.res==='OK'?(e.kind==='ctn'?'1 ctn':nf(e.pcs)+' pcs')+' diterima':'ditolak: '+esc(REJ_NAME[e.res]||e.res))+' · '+esc(x.u.by||'')+'</div></div>'+
+        '<span><span class="chip chip-w">'+esc(voidWhyName(x.u.why))+'</span></span></div>'; });
+    h+='</section>';
+  }
   h+='<section class="card" style="overflow:hidden"><h2 class="sec-t">Log scan ditolak · '+rej.length+'</h2>';
   if(!rej.length) h+='<div style="padding:14px" class="muted">Tidak ada.</div>';
   rej.slice(-100).reverse().forEach(function(e){h+='<div style="display:grid;grid-template-columns:76px minmax(0,1fr) minmax(0,180px);gap:10px;padding:9px 14px;border-bottom:1px solid var(--line2);font-size:13px"><span class="muted">'+hhmm(e.t)+'</span><div style="min-width:0"><div class="ell" style="font-weight:500">'+esc(evName(e,lineOfEvent(pl,e)))+'</div><div class="mono ell muted" style="font-size:12px">'+esc((e.code||'')+' · '+(e.batch||e.raw||''))+'</div></div><span>'+esc(REJ_NAME[e.res]||e.res)+'</span></div>';});
@@ -1509,6 +1569,17 @@ function vModal(){
       h+='</div>';
     }
     h+='</div><div class="mf"><button type="button" class="btn" id="mCancel">Batal</button><button type="button" class="btn pri" id="xGo"'+((m.mode==='pick'&&!nSel)||(RF&&nSel>REFRESH_MAX)?' disabled':'')+'>'+(RF?IC2.sync+(nSel>REFRESH_MAX?'Maks '+REFRESH_MAX+' PL':'Refresh '+nSel+' PL'):IC2.xls+(m.mode==='all'?'Download semua':'Download '+nSel+' PL'))+'</button></div></div></div>';
+    return h;
+  }
+  if(m.type==='void'){
+    var s0=sess(pl.pl), idm={}; m.ids.forEach(function(id){idm[id]=1;});
+    var evs=s0.events.filter(function(e){return idm[e.id];}), nOk=evs.filter(function(e){return e.res==='OK';}).length;
+    var nm=evs.length?evName(evs[0],lineOfEvent(pl,evs[0])):'';
+    var h='<div class="modal-bg"><div class="modal vmodal" role="dialog" aria-modal="true" aria-labelledby="mt" tabindex="-1"><div class="mh"><div><div class="muted" style="font-size:12px">PL '+esc(pl.pl)+' · '+nf(evs.length)+' scan'+(nOk&&nOk<evs.length?' ('+nOk+' diterima, '+(evs.length-nOk)+' ditolak)':nOk?' diterima':' ditolak')+'</div><h2 id="mt" style="margin:2px 0 0;font-size:19px;font-weight:500">Kenapa scan ini dibatalkan?</h2></div><button type="button" class="iconbtn" id="mClose" aria-label="Tutup">'+ICON.x+'</button></div>'+
+      '<div class="mb"><div class="note" style="margin:0 0 4px">'+esc(nm)+(evs.length>1?' dan lainnya':'')+'. Scan tetap tercatat di riwayat sebagai <b style="font-weight:500">dibatalkan</b>.</div>'+
+      '<button type="button" class="vopt" data-vw="back"><b>Barang dikembalikan</b><span>Karton sempat diambil / discan, lalu dikembalikan atau dipisahkan.</span></button>'+
+      '<button type="button" class="vopt" data-vw="dup"><b>Lebih scan saja</b><span>Karton yang sama terscan lebih dari sekali / tidak sengaja. Barangnya tidak bertambah.</span></button>'+
+      '</div><div class="mf"><button type="button" class="btn" id="mCancel">Batal</button></div></div></div>';
     return h;
   }
   if(m.type==='ecer'){
@@ -1694,6 +1765,23 @@ function rejGroups(pl,s,filt){
   out.sort(function(a,b){return b.last-a.last;});
   return out;
 }
+/** Ringkasan per palet (disimpan di hasil submit, dipakai History & Excel):
+    item diterima per palet (+ catatan beda batch) dan scan ditolak per palet. */
+function palSummary(pl,s){
+  var byK={}, out={}; pl.lines.forEach(function(l){byK[lineKey(l)]=l;});
+  function g(p){return out[p]=out[p]||{p:p,ctn:0,pcs:0,rc:0,rp:0,items:{},rej:[]};}
+  okEvents(s).forEach(function(e){ var P=g(e.palet||1), l=byK[e.line], k=e.line||('?'+(e.code||'')+'|'+(e.batch||''));
+    var it=P.items[k]=P.items[k]||{no:l?l.no:'',code:l?l.code:(e.code||''),desc:l?(l.desc||''):bcDesc(e),batch:l?l.batch:(e.batch||''),ctn:0,pcs:0,bd:null};
+    if(e.kind==='ctn'){it.ctn++; P.ctn++;} it.pcs+=e.pcs||0; P.pcs+=e.pcs||0;
+    if(e.bd){ it.bd=it.bd||{}; var b=String(e.batch||'?'), o=it.bd[b]=it.bd[b]||{n:0,pcs:0}; if(e.kind==='ctn') o.n++; o.pcs+=e.pcs||0; } });
+  var n=Math.max(s.palCount||1,s.palet||1);
+  for(var j=1;j<=n;j++) (function(j){ var P=g(j);
+    rejGroups(pl,s,function(e){return (e.palet||1)===j&&e.res!=='REMAIN';}).forEach(function(x){ P.rc+=x.n; P.rp+=x.pcs; P.rej.push({res:x.res,code:x.code,batch:x.batch,desc:x.name||'',n:x.n,pcs:x.pcs}); }); })(j);
+  return Object.keys(out).map(Number).sort(function(a,b){return a-b;}).map(function(p){ var P=out[p];
+      P.items=Object.keys(P.items).map(function(k){var it=P.items[k]; it.bd=it.bd?bdText(it.bd):''; return it;}).sort(function(a,b){return (Number(a.no)||0)-(Number(b.no)||0);});
+      return P; })
+    .filter(function(P){return P.items.length||P.rej.length;});
+}
 /** Keterangan: karton penuh yang discan vs total karton penuh di PL. */
 function ctnState(st){
   if(!st.fullTgt) return {cls:'n',short:'Tidak ada karton penuh',text:'PL ini tidak punya karton penuh (semua ecer).'};
@@ -1710,15 +1798,16 @@ function kpiBtn(f,label,val,aria){
 /** Urutan baris Log yang tampil: dikelompokkan per palet (palet terbaru di atas), scan terbaru di atas. */
 function logRows(pl,s){
   var byK={}; pl.lines.forEach(function(l){byK[lineKey(l)]=l;});
-  var list=okEvents(s).concat(rejectedOf(s));
-  if(APP.iq) list=list.filter(function(e){var l=lineOfEvent(pl,e,byK); return iqMatch([evName(e,l),e.code,e.batch,e.raw,l?'#'+l.no:'',REJ_NAME[e.res]||'',e.bd?'beda batch':'','p'+(e.palet||1)]);});
+  var vmap={}, vd=voidedOf(s); vd.forEach(function(x){vmap[x.e.id]=x.u;});
+  var list=okEvents(s).concat(rejectedOf(s)).concat(vd.map(function(x){return x.e;}));
+  if(APP.iq) list=list.filter(function(e){var l=lineOfEvent(pl,e,byK), vu=vmap[e.id]; return iqMatch([evName(e,l),e.code,e.batch,e.raw,l?'#'+l.no:'',REJ_NAME[e.res]||'',e.bd?'beda batch':'','p'+(e.palet||1),vu?'dibatalkan '+voidWhyName(vu.why):'']);});
   var v=APP.logPal, groups={}, pals=[];
   list.forEach(function(e){var p=e.palet||1; if(v!=='all'&&p!==v) return; if(!groups[p]){groups[p]=[];pals.push(p);} groups[p].push(e);});
   pals.sort(function(a,b){return b-a;});
   var rows=[], out=[];
   pals.forEach(function(p){ var g=groups[p].sort(function(a,b){return b.t-a.t;}); var lim=APP.logAll[p]?g.length:LOG_PER_PAL;
     out.push({p:p,total:g.length,rows:g.slice(0,lim)}); rows=rows.concat(g.slice(0,lim)); });
-  return {groups:out,rows:rows,byK:byK,all:list};
+  return {groups:out,rows:rows,byK:byK,all:list,vmap:vmap};
 }
 var LOG_PER_PAL=150;
 function logCursor(R){ var id=APP.logSel; if(id&&R.rows.some(function(e){return e.id===id;})) return id; return R.rows.length?R.rows[0].id:null; }
@@ -1740,36 +1829,41 @@ function scanLog(pl,s,f){
   for(var i=1;i<=n;i++) h+='<button type="button" class="pal sm" data-lp="'+i+'" aria-pressed="'+(APP.logPal===i)+'">Palet '+i+'<span class="cnt">'+(pc[i]||0)+'</span></button>';
   h+='</div>';
   if(!R.rows.length) return h+'<div style="padding:20px 14px" class="muted">'+(APP.iq?'Tidak ada scan yang cocok dengan pencarian.':APP.logPal==='all'?'Belum ada scan.':'Belum ada scan di palet '+APP.logPal+'.')+'</div>';
-  var nRej=R.all.filter(function(e){return e.res!=='OK'&&(APP.logPal==='all'||(e.palet||1)===APP.logPal);}).length, nAll=R.all.filter(function(e){return APP.logPal==='all'||(e.palet||1)===APP.logPal;}).length;
-  h+='<div class="iqinfo lgkeys">'+nf(nAll)+' scan · '+nf(nAll-nRej)+' diterima'+(nRej?' · <b style="color:var(--err);font-weight:500">'+nf(nRej)+' ditolak</b>':'')+
+  var inPal=function(e){return APP.logPal==='all'||(e.palet||1)===APP.logPal;};
+  var nVoid=R.all.filter(function(e){return R.vmap[e.id]&&inPal(e);}).length;
+  var nRej=R.all.filter(function(e){return !R.vmap[e.id]&&e.res!=='OK'&&inPal(e);}).length, nAll=R.all.filter(function(e){return !R.vmap[e.id]&&inPal(e);}).length;
+  h+='<div class="iqinfo lgkeys">'+nf(nAll)+' scan · '+nf(nAll-nRej)+' diterima'+(nRej?' · <b style="color:var(--err);font-weight:500">'+nf(nRej)+' ditolak</b>':'')+(nVoid?' · <b style="color:var(--warn);font-weight:500">'+nf(nVoid)+' dibatalkan</b>':'')+
     '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd> pindah <kbd>Enter</kbd> detail <kbd>Esc</kbd> tutup</span></div>';
   var cur=logCursor(R), sub=sess(pl.pl).submitted;
   h+='<div class="lg head"><span>Jam</span><span>Item</span><span class="c-batch">Batch</span><span class="r">Jumlah</span><span class="c-pal">Palet</span><span></span></div>';
   h+='<div class="lglist" role="listbox" aria-label="Log scan" aria-activedescendant="'+(cur?'lg-'+esc(cur):'')+'">';
   R.groups.forEach(function(G){
-    var gc=0,gr=0; G.rows.forEach(function(e){ if(e.res==='OK'&&e.kind==='ctn') gc++; else if(e.res!=='OK') gr++; });
-    h+='<div class="it-grp g-prog lgp">Palet '+G.p+(s.palet===G.p?' · aktif':'')+'<span>'+nf(G.total)+' scan'+(gr?' · '+nf(gr)+' ditolak':'')+'</span></div>';
+    var gc=0,gr=0,gv=0; G.rows.forEach(function(e){ if(R.vmap[e.id]) gv++; else if(e.res==='OK'&&e.kind==='ctn') gc++; else if(e.res!=='OK') gr++; });
+    h+='<div class="it-grp g-prog lgp">Palet '+G.p+(s.palet===G.p?' · aktif':'')+'<span>'+nf(G.total-gv)+' scan'+(gr?' · '+nf(gr)+' ditolak':'')+(gv?' · '+nf(gv)+' dibatalkan':'')+'</span></div>';
     G.rows.forEach(function(e){
-      var l=lineOfEvent(pl,e,byK), ok=e.res==='OK', isCur=e.id===cur;
+      var l=lineOfEvent(pl,e,byK), ok=e.res==='OK', isCur=e.id===cur, vu=R.vmap[e.id];
       var nm=evName(e,l);
       var sb=l?('Item '+l.no+' · '+(e.code||'')):(e.res==='FORMAT'?'Isi barcode':(e.code||String(e.raw||'').slice(0,48)));
       if(!ok) sb='<b class="lrej">Ditolak: '+esc(REJ_NAME[e.res]||e.res)+'</b> · '+esc(sb);
       else sb=(e.bd?'<b class="lbd">Beda batch (PL: '+esc(e.pb||(l&&l.batch)||'-')+')</b> · ':'')+esc(sb);
       var per=ok?0:rejPer(e);
       var q=ok?(e.kind==='ctn'?'+1 ctn':'+'+nf(e.pcs)+' pcs'):'<span class="chip '+(e.res==='REMAIN'?'chip-w':'chip-r')+'">Ditolak</span>'+(per?'<small class="dpcs">1 ctn · '+nf(per)+' pcs</small>':'');
-      h+='<div class="lg lrow'+(ok?'':' lrow-rej')+(e.bd?' lrow-bd':'')+(isCur?' cur':'')+'" id="lg-'+esc(e.id)+'" role="option" aria-selected="'+isCur+'" data-ev="'+esc(e.id)+'"><span class="muted">'+hhmm(e.t)+'</span><div style="min-width:0"><div class="d1 ell">'+esc(nm)+'</div><div class="d2">'+sb+'</div></div>'+
-        '<span class="c-batch mono" style="font-size:13px">'+esc(e.batch||'-')+'</span><span class="r" style="font-size:13px;font-weight:500">'+q+'</span><span class="c-pal muted" style="font-size:12px">P'+esc(e.palet||1)+'</span><span class="c-act">'+(sub?'':cBtn('E:'+e.id,'Hapus',(ok?'batalkan scan ':'hapus scan ditolak ')+nm))+'</span></div>';
-      if(isCur&&APP.logOpen) h+=logDetail(pl,e,l);
+      if(vu){ sb='<b class="lvoid">Dibatalkan '+hhmm(vu.t).slice(0,5)+' · '+esc(voidWhyName(vu.why))+'</b> · '+(ok?'tadinya diterima':'tadinya ditolak: '+esc(REJ_NAME[e.res]||e.res));
+        q='<span class="chip chip-w">Dibatalkan</span>'+(ok?'<small class="dpcs">'+(e.kind==='ctn'?'1 ctn':nf(e.pcs)+' pcs')+'</small>':''); }
+      h+='<div class="lg lrow'+(vu?' lrow-void':ok?'':' lrow-rej')+(e.bd&&!vu?' lrow-bd':'')+(isCur?' cur':'')+'" id="lg-'+esc(e.id)+'" role="option" aria-selected="'+isCur+'" data-ev="'+esc(e.id)+'"><span class="muted">'+hhmm(e.t)+'</span><div style="min-width:0"><div class="d1 ell">'+esc(nm)+'</div><div class="d2">'+sb+'</div></div>'+
+        '<span class="c-batch mono" style="font-size:13px">'+esc(e.batch||'-')+'</span><span class="r" style="font-size:13px;font-weight:500">'+q+'</span><span class="c-pal muted" style="font-size:12px">P'+esc(e.palet||1)+'</span><span class="c-act">'+(sub||vu?'':cBtn('E:'+e.id,'Hapus',(ok?'batalkan scan ':'hapus scan ditolak ')+nm))+'</span></div>';
+      if(isCur&&APP.logOpen) h+=logDetail(pl,e,l,vu);
     });
     if(G.total>G.rows.length) h+='<button type="button" class="btn sm lgmore" data-lmore="'+G.p+'">Tampilkan semua '+nf(G.total)+' scan palet '+G.p+'</button>';
   });
   h+='</div>';
   return h;
 }
-function logDetail(pl,e,l){
+function logDetail(pl,e,l,vu){
   var ok=e.res==='OK', kv2=function(a,b){return '<div class="lgk"><span>'+a+'</span><b>'+b+'</b></div>';};
   var d=new Date(e.t), when=d.toLocaleString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'});
   var hasil=ok?(e.bd?'<span class="chip chip-w">Diterima · beda batch</span>':'<span class="chip chip-g">Diterima</span>'):'<span class="chip chip-r">Ditolak · '+esc(REJ_NAME[e.res]||e.res)+'</span>';
+  if(vu) hasil='<span class="chip chip-w">Dibatalkan · '+esc(voidWhyName(vu.why))+'</span> <span class="muted" style="font-size:12px">oleh '+esc(vu.by||'-')+' pukul '+hhmm(vu.t)+' · tadinya '+(ok?'diterima':'ditolak')+'</span>';
   var h='<div class="lgd" role="region" aria-label="Detail scan"><div class="lgd-h">'+hasil+'<button type="button" class="iconbtn sm" id="bLgClose" aria-label="Tutup detail">'+ICON.x+'</button></div>'+
     '<div class="lgd-g">'+kv2('Waktu',esc(when))+kv2('Palet','Palet '+esc(e.palet||1))+
     kv2('Item',l?esc('No '+l.no+' · '+l.desc):esc(bcDesc(e)||e.code||'-')+' <small class="muted" style="font-weight:400">(tidak ada di PL)</small>')+kv2('ItemCode','<span class="mono">'+esc(e.code||(l&&l.code)||'-')+'</span>')+
@@ -1874,8 +1968,13 @@ function buildResult(pl){
     rejSeparated:sepN?(s.rejOkCount===sepN):null,rejSeparatedCount:sepN,
     lines:pl.lines.map(function(l){var k=lineKey(l);return {no:l.no,nos:l.nos||null,or:l.or||'',code:l.code,desc:l.desc||'',batch:l.batch,qty:l.qty,pk:l.pk||0,pcs:d.pcs[k]||0,ctn:d.ctn[k]||0,reason:(d.pcs[k]||0)!==l.qty?(s.reasons[k]||''):'',batchDiff:bdm[k]?bdText(bdm[k]):''};}),
     batchDiffCtn:bdCount(bdm),batchDiffLines:Object.keys(bdm).length,
-    voidedCount:s.events.filter(function(e){return e.res==='UNDO';}).length,
+    voidedCount:voidedOf(s).length,
+    voidedBack:voidedOf(s).filter(function(x){return x.u.why==='back';}).length,
+    voidedDup:voidedOf(s).filter(function(x){return x.u.why==='dup';}).length,
+    voided:voidedOf(s).slice(-300).map(function(x){var e=x.e, l=lineOfEvent(pl,e); return {t:e.t,tu:x.u.t,res:e.res,kind:e.kind||'',pcs:e.pcs||0,code:e.code||'',batch:e.batch||'',palet:e.palet||1,
+      by:e.by||'',ub:x.u.by||'',why:x.u.why||'',desc:l?l.desc:bcDesc(e),raw:(e.raw||'').slice(0,160)};}),
     byChecker:byCheckerOf(s),
+    palets:palSummary(pl,s),
     rejected:rejectedOf(s).slice(-300).map(function(e){var l=lineOfEvent(pl,e); return {t:e.t,code:e.code||'',batch:e.batch||'',res:e.res,raw:(e.raw||'').slice(0,160),by:e.by||'',desc:l?l.desc:bcDesc(e)};}),
     checkerId:(APP.me&&APP.me.id)||''};
 }
@@ -1956,7 +2055,7 @@ function ctnKet(t,c){ if(t===''||t===undefined||t===null) return ''; if(!t) retu
 /** Susun workbook dari daftar hasil: Ringkasan (1 baris/PL), Detail item, Scan ditolak. */
 function resultsWorkbook(list){
   list=list.slice().sort(function(a,b){return a.pl<b.pl?-1:1;});
-  var sum=[], det=[], rej=[];
+  var sum=[], det=[], rej=[], vds=[], pal=[];
   list.forEach(function(r){
     var live=plById(r.pl), byNo={}; if(live) live.lines.forEach(function(l){byNo[l.no]=l;});
     var lines=r.lines||[], tgt=0, got=0, diff=0, ctn=0, tgtCtn=0, hasTgtCtn=(r.tgtCtn!==undefined&&r.tgtCtn!==null);
@@ -1968,16 +2067,24 @@ function resultsWorkbook(list){
     var tc=hasTgtCtn?Number(r.tgtCtn):(tgtCtn||''), cd=(r.ctnTotal!==undefined&&r.ctnTotal!==null)?Number(r.ctnTotal):ctn;
     var dur=(r.startedAt&&r.finishedAt)?Math.round((r.finishedAt-r.startedAt)/60000):'';
     sum.push([r.pl,(r.ors||[]).join(', '),r.cust||(live&&live.cust)||'',sapLabel(r.sap||(live&&live.sap)),ST_NAME[r.status]||r.status||'',r.startedAt||'',r.finishedAt||'',dur,r.checkerId||'',(r.scanners||[]).join(', '),
-      agx.items,diff,tgt,got,got-tgt,tc,cd,ctnKet(tc,cd),(r.rejectedCount!=null?r.rejectedCount:(r.rejected||[]).length),r.rejSeparated===true?'Ya':r.rejSeparated===false?'Belum':'',r.batchDiffCtn||0]);
+      agx.items,diff,tgt,got,got-tgt,tc,cd,ctnKet(tc,cd),(r.rejectedCount!=null?r.rejectedCount:(r.rejected||[]).length),r.rejSeparated===true?'Ya':r.rejSeparated===false?'Belum':'',r.batchDiffCtn||0,
+      (r.voided||[]).length||Number(r.voidedCount)||0,Number(r.voidedBack)||0,Number(r.voidedDup)||0]);
+    (r.voided||[]).forEach(function(x){ vds.push([r.pl,x.t||'',x.tu||'',x.code||'',x.desc||bcDesc(x)||'',x.batch||'',x.res==='OK'?(x.kind==='ctn'?'Diterima 1 ctn':'Diterima '+x.pcs+' pcs'):'Ditolak: '+(REJ_NAME[x.res]||x.res),voidWhyName(x.why),x.palet||'',x.by||'',x.ub||'']); });
     (r.rejected||[]).forEach(function(x){ rej.push([r.pl,x.t||'',x.code||'',bcDesc(x)||'',x.batch||'',REJ_NAME[x.res]||x.res||'',x.raw||'',x.by||r.checkerId||'']); });
+    (r.palets||[]).forEach(function(P){
+      (P.items||[]).forEach(function(it){ pal.push([r.pl,Number(P.p)||P.p,it.no===''?'':(Number(it.no)||it.no),it.code||'',it.desc||'',it.batch||'',Number(it.ctn)||0,Number(it.pcs)||0,'Diterima',it.bd||'']); });
+      (P.rej||[]).forEach(function(x){ pal.push([r.pl,Number(P.p)||P.p,'',x.code||'',x.desc||'',x.batch||'',Number(x.n)||0,Number(x.pcs)||0,'Ditolak',REJ_NAME[x.res]||x.res||'']); });
+    });
   });
   return XL.build([
     {name:'Ringkasan',cols:[{h:'PickListNo',w:11},{h:'OR',w:24},{h:'Customer',w:32},{h:'Status SAP',w:13},{h:'Hasil cek',w:12},{h:'Mulai',w:16,t:'d'},{h:'Selesai',w:16,t:'d'},{h:'Durasi (menit)',w:9,t:'n'},
       {h:'Disubmit oleh',w:12},{h:'Semua checker',w:16},{h:'Item',w:7,t:'n'},{h:'Item selisih',w:9,t:'n'},{h:'Target pcs',w:10,t:'n'},{h:'Dicek pcs',w:10,t:'n'},{h:'Selisih pcs',w:10,t:'n'},
-      {h:'Target ctn',w:9,t:'n'},{h:'Dicek ctn',w:9,t:'n'},{h:'Keterangan karton',w:18},{h:'Scan ditolak',w:9,t:'n'},{h:'Karton ditolak dipisahkan',w:12},{h:'Karton beda batch',w:10,t:'n'}],rows:sum},
+      {h:'Target ctn',w:9,t:'n'},{h:'Dicek ctn',w:9,t:'n'},{h:'Keterangan karton',w:18},{h:'Scan ditolak',w:9,t:'n'},{h:'Karton ditolak dipisahkan',w:12},{h:'Karton beda batch',w:10,t:'n'},{h:'Scan dibatalkan',w:10,t:'n'},{h:'Dibatalkan: barang dikembalikan',w:12,t:'n'},{h:'Dibatalkan: lebih scan',w:12,t:'n'}],rows:sum},
     {name:'Detail item',cols:[{h:'PickListNo',w:11},{h:'OR',w:12},{h:'No',w:5,t:'n'},{h:'ItemCode',w:12},{h:'Deskripsi',w:44},{h:'Batch',w:11},{h:'Target pcs',w:10,t:'n'},{h:'Dicek pcs',w:10,t:'n'},
       {h:'Dicek ctn',w:9,t:'n'},{h:'Selisih pcs',w:10,t:'n'},{h:'Keterangan',w:10},{h:'Alasan',w:30},{h:'Beda batch (batch discan)',w:26},{h:'Hasil cek PL',w:12}],rows:det},
-    {name:'Scan ditolak',cols:[{h:'PickListNo',w:11},{h:'Waktu',w:16,t:'d'},{h:'ItemCode',w:12},{h:'Nama item',w:40},{h:'Batch',w:11},{h:'Hasil',w:26},{h:'Isi barcode',w:60},{h:'Checker',w:10}],rows:rej}
+    {name:'Scan ditolak',cols:[{h:'PickListNo',w:11},{h:'Waktu',w:16,t:'d'},{h:'ItemCode',w:12},{h:'Nama item',w:40},{h:'Batch',w:11},{h:'Hasil',w:26},{h:'Isi barcode',w:60},{h:'Checker',w:10}],rows:rej},
+    {name:'Scan dibatalkan',cols:[{h:'PickListNo',w:11},{h:'Waktu scan',w:16,t:'d'},{h:'Waktu dibatalkan',w:16,t:'d'},{h:'ItemCode',w:12},{h:'Nama item',w:40},{h:'Batch',w:11},{h:'Scan awal',w:22},{h:'Alasan dibatalkan',w:20},{h:'Palet',w:6,t:'n'},{h:'Discan oleh',w:10},{h:'Dibatalkan oleh',w:10}],rows:vds},
+    {name:'Per palet',cols:[{h:'PickListNo',w:11},{h:'Palet',w:6,t:'n'},{h:'No',w:5,t:'n'},{h:'ItemCode',w:12},{h:'Nama item',w:40},{h:'Batch PL',w:11},{h:'Karton',w:8,t:'n'},{h:'Pcs',w:9,t:'n'},{h:'Status',w:10},{h:'Keterangan',w:30}],rows:pal}
   ]);
 }
 function downloadBlob(blob,name){
@@ -2033,11 +2140,55 @@ async function loadDash(force){
   if(APP.view==='dash') render();
 }
 async function loadHist(force){
+  if(APP.hist.period==='arc') return loadArc(force);
   var H=APP.hist; if(H.loading) return; H.loading=true; H.err='';
   var c=RC[H.period]; if(!(c&&c.list)) { H.list=null; if(APP.view==='hist') render(); }
   c=await fetchResults(H.period,force);
   H.list=c.list||null; H.at=c.at||0; H.err=c.err?'Gagal memuat history: '+c.err:''; H.loading=false;
   if(APP.view==='hist') render();
+}
+/* ===== History dari file arsip (Spreadsheet "Picking Checker - Arsip yyyy-MM"), dibaca lewat GAS Web App =====
+   Daftar bulan & ringkasan per PL dimuat sekali per bulan; detail item / per palet dimuat saat PL dibuka. */
+APP.arc={months:null,cache:{}};
+var BLN=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+function ymLabel(ym){ var m=String(ym||'').split('-'); return m.length===2&&BLN[+m[1]-1]?BLN[+m[1]-1]+' '+m[0]:String(ym||''); }
+async function arcCall(body){
+  if(!CFG.archiveUrl) throw new Error('alamat Web App arsip belum diisi admin (CFG.archiveUrl di index.html)');
+  body.t=await DB.idToken();
+  var res;
+  try{ res=await fetch(CFG.archiveUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),redirect:'follow'}); }
+  catch(e){ throw new Error('server arsip tidak bisa dihubungi (cek koneksi, atau deploy Web App belum diizinkan untuk "Siapa saja")'); }
+  var txt=await res.text(), j=null; try{ j=JSON.parse(txt); }catch(e){}
+  if(!j) throw new Error(res.ok?'jawaban server arsip tidak terbaca (cek akses Web App: "Siapa saja")':'HTTP '+res.status);
+  if(!j.ok) throw new Error(j.error||'gagal');
+  return j;
+}
+async function loadArc(force){
+  var H=APP.hist, A=APP.arc; if(H.loading) return; H.loading=true; H.err='';
+  var c=H.ym&&A.cache[H.ym];
+  if(!c||force){ H.list=null; if(APP.view==='hist') render(); }
+  try{
+    if(!A.months||force) A.months=(await arcCall({a:'months'})).months||[];
+    if(!H.ym||!A.months.some(function(m){return m.ym===H.ym;})) H.ym=A.months.length?A.months[0].ym:'';
+    if(!H.ym){ H.list=[]; H.at=now(); }
+    else {
+      c=A.cache[H.ym];
+      if(!c||force){ var ym=H.ym, j=await arcCall({a:'list',ym:ym});
+        c=A.cache[ym]={at:now(),file:j.file||'',list:(j.list||[]).map(function(r){r.src='arc'; r.ym=ym; return r;})}; }
+      H.list=c.list; H.at=c.at;
+    }
+  }catch(e){ H.err='Gagal membaca arsip: '+e.message; }
+  H.loading=false; if(APP.view==='hist') render();
+}
+async function loadArcDetail(r){
+  if(r._det||r._detLoading) return;
+  r._detLoading=true; r._detErr='';
+  try{
+    var j=await arcCall({a:'detail',ym:r.ym,pl:String(r.pl)});
+    r.lines=j.lines||[]; r.rejected=j.rejected||[]; r.voided=j.voided||[]; r.palets=j.palets||null;
+    r._det=true;
+  }catch(e){ r._detErr=e.message; }
+  r._detLoading=false; if(APP.view==='hist') render();
 }
 /** Produktivitas per checker. Hasil lama tanpa rincian: dihitung ke checker satu-satunya / pengirim. */
 function prodStats(list){
@@ -2131,19 +2282,20 @@ function vDash(){
 }
 
 /* ================= History pengecekan ================= */
-var HIST_ST={all:'Semua',done:'Sesuai',diff:'Ada selisih',bd:'Ada beda batch',rej:'Ada scan ditolak'};
+var HIST_ST={all:'Semua',done:'Sesuai',diff:'Ada selisih',bd:'Ada beda batch',rej:'Ada scan ditolak',vd:'Pernah salah / lebih scan'};
 function histRows(){
   var H=APP.hist, q=String(H.q||'').trim().toLowerCase();
   var list=(H.list||[]).slice().sort(function(a,b){return (b.finishedAt||0)-(a.finishedAt||0);});
-  var cnt={all:0,done:0,diff:0,bd:0,rej:0};
+  var cnt={all:0,done:0,diff:0,bd:0,rej:0,vd:0};
   list=list.filter(function(r){
     if(q&&(String(r.pl)+' '+(r.ors||[]).join(' ')+' '+(r.cust||'')+' '+(r.checkerId||'')+' '+(r.scanners||[]).join(' ')).toLowerCase().indexOf(q)<0) return false;
-    cnt.all++; if(r.status==='diff') cnt.diff++; else cnt.done++; if(Number(r.batchDiffCtn)>0) cnt.bd++; if(histRej(r)>0) cnt.rej++;
+    cnt.all++; if(r.status==='diff') cnt.diff++; else cnt.done++; if(Number(r.batchDiffCtn)>0) cnt.bd++; if(histRej(r)>0) cnt.rej++; if(histVoid(r)>0) cnt.vd++;
     return true; });
-  var f=H.st; if(f!=='all') list=list.filter(function(r){return f==='diff'?r.status==='diff':f==='done'?r.status!=='diff':f==='bd'?Number(r.batchDiffCtn)>0:histRej(r)>0;});
+  var f=H.st; if(f!=='all') list=list.filter(function(r){return f==='diff'?r.status==='diff':f==='done'?r.status!=='diff':f==='bd'?Number(r.batchDiffCtn)>0:f==='vd'?histVoid(r)>0:histRej(r)>0;});
   return {rows:list,cnt:cnt};
 }
 function histRej(r){return (r.rejectedCount!=null)?Number(r.rejectedCount):(r.rejected||[]).length;}
+function histVoid(r){return (r.voided&&r.voided.length)||Number(r.voidedCount)||0;}
 function histCur(R){ var id=APP.hist.sel; if(id&&R.rows.some(function(r){return String(r.pl)===id;})) return id; return R.rows.length?String(R.rows[0].pl):null; }
 function histMove(step){ var R=histRows(); if(!R.rows.length) return; var ids=R.rows.map(function(r){return String(r.pl);}), i=ids.indexOf(histCur(R));
   i=Math.max(0,Math.min(ids.length-1,i+step)); APP.hist.sel=ids[i]; render(); var el=document.querySelector('.hrow.cur'); if(el&&el.scrollIntoView) el.scrollIntoView({block:'nearest'}); }
@@ -2153,15 +2305,20 @@ function vHist(){
   var H=APP.hist;
   var top=topbar('<div class="tsearch has-search">'+ICON.search+'<label class="sr" for="qh">Cari history</label><input id="qh" value="'+esc(H.q)+'" placeholder="Cari No. PL, OR, customer, atau checker"></div>');
   var h='<div class="crumb">Operasional <span>/</span> <b>History Pengecekan</b></div>';
-  h+='<div class="doc-head"><div><h1>History Pengecekan</h1><div class="muted">Picking list yang sudah disubmit checker'+(H.at?' · dimuat '+hhmm(H.at).slice(0,5):'')+'</div></div>'+
-    '<div class="doc-act"><div class="seg" role="group" aria-label="Periode">'+[['today','Hari ini'],['7d','7 hari'],['month','Bulan ini']].map(function(x){return '<button type="button" data-hper="'+x[0]+'" aria-pressed="'+(H.period===x[0])+'">'+x[1]+'</button>';}).join('')+'</div>'+
+  var arc=H.period==='arc', A=APP.arc, ac=arc&&H.ym?A.cache[H.ym]:null;
+  h+='<div class="doc-head"><div><h1>History Pengecekan</h1><div class="muted">'+(arc?'Dari file arsip Spreadsheet (hanya baca)':'Picking list yang sudah disubmit checker')+(H.at?' · dimuat '+hhmm(H.at).slice(0,5):'')+'</div></div>'+
+    '<div class="doc-act"><div class="seg" role="group" aria-label="Periode">'+[['today','Hari ini'],['7d','7 hari'],['month','Bulan ini'],['arc','Arsip']].map(function(x){return '<button type="button" data-hper="'+x[0]+'" aria-pressed="'+(H.period===x[0])+'">'+x[1]+'</button>';}).join('')+'</div>'+
     '<button type="button" class="iconbtn" id="bHistRe" aria-label="Muat ulang" title="Muat ulang">'+IC2.sync+'</button>'+
-    '<button type="button" class="btn" id="bHistX">'+IC2.xls+'Export</button></div></div>';
+    (arc?'':'<button type="button" class="btn" id="bHistX">'+IC2.xls+'Export</button>')+'</div></div>';
+  if(arc&&A.months&&A.months.length) h+='<div class="hsrc"><label for="hYm" class="muted">Bulan arsip</label><select id="hYm">'+
+    A.months.map(function(m){return '<option value="'+esc(m.ym)+'"'+(m.ym===H.ym?' selected':'')+'>'+esc(ymLabel(m.ym))+'</option>';}).join('')+'</select>'+
+    (ac&&ac.file?'<span class="muted">File: '+esc(ac.file)+'</span>':'')+'</div>';
   if(H.err) h+='<div class="note" style="background:var(--err-soft);color:var(--err);margin-bottom:12px">'+esc(H.err)+'</div>';
-  if(!H.list){ h+='<div class="card pad muted">'+(H.loading?'Memuat history pengecekan…':'Belum dimuat.')+'</div>'; return shell(top,h); }
+  if(arc&&A.months&&!A.months.length&&!H.loading){ h+='<div class="card pad muted">Belum ada file arsip "Picking Checker - Arsip yyyy-MM".</div>'; return shell(top,h); }
+  if(!H.list){ h+='<div class="card pad muted">'+(H.loading?(arc?'Membaca file arsip'+(H.ym?' '+esc(ymLabel(H.ym)):'')+'… (bisa 5–10 detik)':'Memuat history pengecekan…'):(H.err?'Data tidak tersedia.':'Belum dimuat.'))+'</div>'; return shell(top,h); }
   var R=histRows(), cur=histCur(R);
   h+='<div class="sapf" role="group" aria-label="Filter hasil">'+Object.keys(HIST_ST).map(function(k){return '<button type="button" class="pal sm" data-hst="'+k+'" aria-pressed="'+(H.st===k)+'">'+HIST_ST[k]+'<span class="cnt">'+R.cnt[k]+'</span></button>';}).join('')+'</div>';
-  if(!R.rows.length){ h+='<div class="card pad muted">'+((H.list.length)?'Tidak ada hasil di filter ini.':'Belum ada PL yang disubmit pada periode ini.')+'</div>'; return shell(top,h); }
+  if(!R.rows.length){ h+='<div class="card pad muted">'+((H.list.length)?'Tidak ada hasil di filter ini.':(arc?'Tidak ada PL di file arsip ini.':'Belum ada PL yang disubmit pada periode ini.'))+'</div>'; return shell(top,h); }
   var sel=H.open?R.rows.filter(function(r){return String(r.pl)===cur;})[0]:null;
   var lw=APP.histW||0;
   h+='<div class="hsplit'+(sel?' open':'')+'"'+(sel&&lw?' style="--hl:'+lw+'px"':'')+'>';
@@ -2171,7 +2328,7 @@ function vHist(){
     h+='<div class="hrow'+(on?' cur':'')+(r.status==='diff'?' h-diff':'')+'" id="hr-'+esc(id)+'" role="option" aria-selected="'+on+'" data-hr="'+esc(id)+'">'+
       '<span class="muted hc-t">'+fmtDT(r.finishedAt)+'</span>'+
       '<div style="min-width:0"><div class="d1 ell">PL '+esc(id)+'</div><div class="d2 ell">'+esc(r.cust||'-')+'</div></div>'+
-      '<span class="hc-res">'+(r.status==='diff'?'<span class="chip chip-r">Ada selisih</span>':'<span class="chip chip-g">Sesuai</span>')+(bdn?'<span class="chip chip-w">Beda batch</span>':'')+'</span>'+
+      '<span class="hc-res">'+(r.status==='diff'?'<span class="chip chip-r">Ada selisih</span>':'<span class="chip chip-g">Sesuai</span>')+(bdn?'<span class="chip chip-w">Beda batch</span>':'')+(histVoid(r)?'<span class="chip chip-w">Pernah lebih scan</span>':'')+'</span>'+
       '<span class="hc-chk ell">'+esc((r.scanners&&r.scanners.length?r.scanners:[r.checkerId||'-']).join(', '))+'</span>'+
       '<span class="r hc-ctn">'+nf(ct.c)+(ct.t!=null?'<small class="muted"> / '+nf(ct.t)+'</small>':'')+'</span>'+
       '<span class="r hc-rej'+(rj?' t-errx':'')+'">'+nf(rj)+'</span></div>';
@@ -2186,13 +2343,28 @@ function histDetail(r,R){
   var id=String(r.pl), ct=histCtn(r), rj=histRej(r), lines=r.lines||[];
   var dur=(r.startedAt&&r.finishedAt)?fmtMin((r.finishedAt-r.startedAt)/60000):'-';
   var tq=0,gq=0; lines.forEach(function(l){tq+=Number(l.qty)||0; gq+=Math.min(Number(l.pcs)||0,Number(l.qty)||0);});
+  if(!lines.length&&r.tgtPcs!=null){ tq=Number(r.tgtPcs)||0; gq=Number(r.pcsTotal)||0; }
   var kv2=function(a,b){return '<div class="lgk"><span>'+a+'</span><b>'+b+'</b></div>';};
   var h='<div class="hd-top"><span class="chip '+(r.status==='diff'?'chip-r':'chip-g')+'">'+(r.status==='diff'?'Ada selisih':'Sesuai')+'</span>'+
     '<span class="hd-nav"><button type="button" class="iconbtn sm" data-hmove="-1" aria-label="PL sebelumnya">'+HICO.up+'</button><button type="button" class="iconbtn sm" data-hmove="1" aria-label="PL berikutnya">'+HICO.down+'</button><button type="button" class="iconbtn sm" data-hclose="1" aria-label="Tutup detail">'+ICON.x+'</button></span></div>';
   h+='<h2 class="hd-t">PL '+esc(id)+'</h2><div class="muted" style="margin-top:-4px">'+esc(r.cust||'-')+((r.ors||[]).length?' · OR '+esc(r.ors.join(', ')):'')+'</div>';
   h+='<div class="lgd-g hd-g">'+kv2('Mulai',fmtDT(r.startedAt))+kv2('Selesai',fmtDT(r.finishedAt))+kv2('Durasi',dur)+kv2('Disubmit oleh',esc(r.checkerId||'-'))+
     kv2('Karton dicek',nf(ct.c)+(ct.t!=null?' / '+nf(ct.t):''))+kv2('Pcs dicek',nf(gq)+' / '+nf(tq))+
-    kv2('Scan ditolak',nf(rj)+(r.rejSeparated===true?' · sudah dipisahkan':r.rejSeparated===false?' · belum dipisahkan':''))+kv2('Status SAP',esc(sapLabel(r.sap)||'-'))+'</div>';
+    kv2('Scan ditolak',nf(rj)+(r.rejSeparated===true?' · sudah dipisahkan':r.rejSeparated===false?' · belum dipisahkan':''))+kv2('Status SAP',esc(sapLabel(r.sap)||'-'))+
+    kv2('Scan dibatalkan',histVoid(r)?(nf(histVoid(r))+(((r.voided||[]).length||(Number(r.voidedBack)||0)+(Number(r.voidedDup)||0))?' · '+nf(Number(r.voidedBack)||0)+' dikembalikan, '+nf(Number(r.voidedDup)||0)+' lebih scan':' · tanpa keterangan (sebelum fitur alasan)')):'0')+'</div>';
+  if(r.src==='arc'&&!r._det){
+    h+='<div class="note hd-arc" role="status">'+(r._detErr?'Gagal memuat detail dari file arsip: '+esc(r._detErr)+' <button type="button" class="btn sm" data-hretry="'+esc(id)+'">Coba lagi</button>':'Memuat detail item &amp; per palet dari file arsip…')+'</div>';
+    return h;
+  }
+  var vl=r.voided||[];
+  if(vl.length){
+    var vg={}, vo=[];
+    vl.forEach(function(x){var k=(x.why||'')+'|'+x.res+'|'+(x.code||'')+'|'+(x.batch||''); if(!vg[k]){vg[k]={n:0,x:x};vo.push(k);} vg[k].n++;});
+    h+='<div class="hd-s">Pernah salah / lebih scan · '+nf(vl.length)+'</div>';
+    vo.forEach(function(k){var g=vg[k], x=g.x;
+      h+='<div class="hd-r"><div style="min-width:0"><div class="ell" style="font-weight:500">'+esc(x.desc||x.code||'-')+'</div><div class="muted">'+esc(x.code||'')+(x.batch?' · <span class="mono">'+esc(x.batch)+'</span>':'')+' · '+(x.res==='OK'?'tadinya diterima':'tadinya ditolak: '+esc(REJ_NAME[x.res]||x.res))+'</div></div>'+
+        '<span style="text-align:right"><span class="chip chip-w">'+esc(voidWhyName(x.why))+'</span><br><b>'+nf(g.n)+'×</b></span></div>';});
+  }
   var diffs=lines.filter(function(l){return (Number(l.pcs)||0)!==(Number(l.qty)||0);});
   h+='<div class="hd-s">Item dengan selisih · '+diffs.length+'</div>';
   if(!diffs.length) h+='<div class="muted hd-e">Semua item sesuai.</div>';
@@ -2204,11 +2376,37 @@ function histDetail(r,R){
   var rg={}, ro=[]; (r.rejected||[]).forEach(function(x){var k=x.res+'|'+(x.code||'')+'|'+(x.batch||''); if(!rg[k]){rg[k]={n:0,x:x};ro.push(k);} rg[k].n++;});
   if(ro.length){ h+='<div class="hd-s">Scan ditolak · '+nf(rj)+'</div>';
     ro.forEach(function(k){var g=rg[k]; h+='<div class="hd-r"><div style="min-width:0"><div class="ell" style="font-weight:500">'+esc(bcDesc(g.x)||g.x.code||'-')+'</div><div class="muted">'+esc(REJ_NAME[g.x.res]||g.x.res)+' · '+esc(g.x.code||String(g.x.raw||'').slice(0,40)||'-')+(g.x.batch?' · <span class="mono">'+esc(g.x.batch)+'</span>':'')+'</div></div><b>'+nf(g.n)+'×</b></div>';}); }
+  h+=histPalets(r);
   var bc=r.byChecker||{}, ks=Object.keys(bc);
   if(ks.length){ h+='<div class="hd-s">Per checker</div>';
     ks.forEach(function(k){var x=bc[k]; h+='<div class="hd-r"><div style="font-weight:500">'+esc(k)+'</div><span class="muted">'+nf(x.ctn||0)+' ctn · '+nf(x.pcs||0)+' pcs'+(x.rej?' · '+nf(x.rej)+' ditolak':'')+'</span></div>';}); }
   h+='<div class="hd-act"><button type="button" class="btn" data-hx="'+esc(id)+'">'+IC2.xls+'Export PL ini</button></div>';
   return h;
+}
+/** Detail per palet di History (dari hasil submit atau tab Check_Palet di file arsip). */
+function histPalets(r){
+  var ps=r.palets;
+  if(!ps||!ps.length) return '<div class="hd-s">Per palet</div><div class="muted hd-e">'+(Array.isArray(ps)?'Tidak ada scan yang tercatat per palet.':'Rincian per palet hanya ada untuk PL yang disubmit setelah fitur ini dipasang.')+'</div>';
+  var h='<div class="hd-s">Per palet · '+nf(ps.length)+' palet</div><div class="hpals">';
+  ps.forEach(function(P,i){
+    var items=P.items||[], rej=P.rej||[];
+    h+='<details class="hpal"'+(ps.length<=3||i===0?' open':'')+'><summary><span class="hpal-n">Palet '+esc(P.p)+'</span>'+
+      '<span class="hpal-m">'+nf((Number(P.ctn)||0)+(Number(P.rc)||0))+' ctn'+(P.rc?' <span class="t-errx">('+nf(P.rc)+' ditolak)</span>':'')+' · '+nf((Number(P.pcs)||0)+(Number(P.rp)||0))+' pcs · '+nf(items.length)+' item</span></summary>';
+    items.forEach(function(it){
+      h+='<div class="hd-r hpal-r'+(it.bd?' pv-bd':'')+'"><div style="min-width:0"><div class="ell" style="font-weight:500">'+(it.no!==''&&it.no!=null?esc(it.no)+' · ':'')+esc(it.desc||it.code||'-')+'</div>'+
+        '<div class="muted">'+esc(it.code||'')+(it.batch?' · <span class="mono">'+esc(it.batch)+'</span>':'')+'</div>'+
+        (it.bd?'<div class="bdn" style="font-size:12px">Beda batch: '+esc(it.bd)+'</div>':'')+'</div>'+
+        '<span class="hpal-q"><b>'+nf(it.ctn)+' ctn</b><small class="muted">'+nf(it.pcs)+' pcs</small></span></div>';
+    });
+    rej.forEach(function(x){
+      h+='<div class="hd-r hpal-r bad"><div style="min-width:0"><div class="ell" style="font-weight:500">'+esc(x.desc||x.code||'-')+'</div>'+
+        '<div class="muted">'+esc(REJ_NAME[x.res]||x.res||'Ditolak')+(x.code?' · '+esc(x.code):'')+(x.batch?' · <span class="mono">'+esc(x.batch)+'</span>':'')+'</div></div>'+
+        '<span class="hpal-q"><span class="chip chip-r">'+nf(x.n)+' ctn ditolak</span>'+(x.pcs?'<small class="muted">'+nf(x.pcs)+' pcs</small>':'')+'</span></div>';
+    });
+    if(!items.length&&!rej.length) h+='<div class="muted hd-e">Tidak ada scan.</div>';
+    h+='</details>';
+  });
+  return h+'</div>';
 }
 var HICO={up:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>',
   down:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'};
@@ -2275,6 +2473,12 @@ function bind(){
     if(APP.modal&&APP.modal.type==='export') bindModal();
     var H=APP.hist;
     each('[data-hper]',function(b){b.addEventListener('click',function(){H.period=b.getAttribute('data-hper'); H.sel=null; loadHist(false);});});
+    on('hYm','change',function(){ H.ym=$('#hYm').value; H.sel=null; H.open=false; loadArc(false); });
+    each('[data-hretry]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); var r=(H.list||[]).filter(function(x){return String(x.pl)===b.getAttribute('data-hretry');})[0]; if(r){r._detErr=''; loadArcDetail(r);}});});
+    // Arsip: detail PL yang terbuka dimuat setelah kursor berhenti sebentar (hemat panggilan saat ↑/↓ cepat)
+    clearTimeout(APP._arcT);
+    if(H.period==='arc'&&H.open&&H.list){ var Ra=histRows(), ida=histCur(Ra), ra=Ra.rows.filter(function(x){return String(x.pl)===ida;})[0];
+      if(ra&&!ra._det&&!ra._detLoading&&!ra._detErr) APP._arcT=setTimeout(function(){ if(APP.view==='hist'&&H.open&&histCur(histRows())===ida) loadArcDetail(ra); },300); }
     on('bHistRe','click',function(){loadHist(true);});
     on('bHistX','click',function(){ var R=histRows(); if(!R.rows.length){toast('Tidak ada data untuk diexport.');return;}
       downloadBlob(resultsWorkbook(R.rows),'History Cek '+({today:'hari ini','7d':'7 hari',month:'bulan ini'}[H.period])+' '+stamp()+'.xlsx'); toast('Excel diunduh: '+R.rows.length+' PL.'); });
@@ -2282,7 +2486,7 @@ function bind(){
     each('[data-hr]',function(r){r.addEventListener('click',function(){var id=r.getAttribute('data-hr'); if(H.sel===id&&H.open){H.open=false;} else {H.sel=id; H.open=true;} render();});});
     each('[data-hmove]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); histMove(Number(b.getAttribute('data-hmove')));});});
     each('[data-hclose]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); H.open=false; render();});});
-    each('[data-hx]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); var id=b.getAttribute('data-hx'); var r=(H.list||[]).filter(function(x){return String(x.pl)===id;})[0]; if(r){downloadBlob(resultsWorkbook([r]),'Hasil Cek PL '+id+' '+stamp()+'.xlsx'); toast('Excel PL '+id+' diunduh.');}});});
+    each('[data-hx]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); var id=b.getAttribute('data-hx'); var r=(H.list||[]).filter(function(x){return String(x.pl)===id;})[0]; if(r&&r.src==='arc'&&!r._det){toast('Tunggu detail dari arsip selesai dimuat.');return;} if(r){downloadBlob(resultsWorkbook([r]),'Hasil Cek PL '+id+' '+stamp()+'.xlsx'); toast('Excel PL '+id+' diunduh.');}});});
     var qh=$('#qh'); if(qh){ qh.addEventListener('input',function(){H.q=qh.value; H.sel=null; render(); var n=$('#qh'); if(n){n.focus(); n.setSelectionRange(n.value.length,n.value.length);}});
       qh.addEventListener('keydown',function(e){ if(e.key==='ArrowDown'){e.preventDefault(); qh.blur(); histMove(0);} if(e.key==='Enter'){e.preventDefault(); H.open=true; H.sel=histCur(histRows()); render();} }); }
     var dv=$('#hDiv'); if(dv){
@@ -2389,8 +2593,8 @@ function bind(){
     }
     on('bIqX','click',function(){ APP.iq=''; APP.iqFocus=false; render(); focusScan(); });
     each('[data-cf]',function(b){b.addEventListener('click',function(){var key=b.getAttribute('data-cf');
-      confirmTap(key,function(){ var t=key.slice(0,2), v=key.slice(2);
-        if(t==='L:') resetLine(v); else if(t==='S:') voidStray(v); else if(t==='E:') voidOne(v); else if(t==='G:') voidGroup(v); });});});
+      (function(){ var t=key.slice(0,2), v=key.slice(2);
+        if(t==='L:') resetLine(v); else if(t==='S:') voidStray(v); else if(t==='E:') voidOne(v); else if(t==='G:') voidGroup(v); })();});});
     each('[data-kf]',function(b){b.addEventListener('click',function(){var f=b.getAttribute('data-kf'); APP.itemFilter=APP.itemFilter===f?'all':f; render();
       var sec=$('#itemsSec'); if(sec&&sec.scrollIntoView) sec.scrollIntoView({behavior:'smooth',block:'start'}); focusScan();});});
     if(APP.input==='camera'&&!APP.cam) camStart();
@@ -2416,6 +2620,11 @@ function bindModal(){
   on('mClose','click',function(){APP.modal=null;render();});
   on('mCancel','click',function(){APP.modal=null;render();});
   on('mSave','click',saveEcer);
+  if(m.type==='void'){
+    each('.modal [data-vw]',function(b){b.addEventListener('click',function(){doVoid(b.getAttribute('data-vw'));});});
+    var md=document.querySelector('.modal'); if(md) md.addEventListener('keydown',function(e){ if(e.key==='Escape'){APP.modal=null;render();focusScan();} });
+    return;
+  }
   if(m.type==='export'){
     each('[data-xm]',function(b){b.addEventListener('click',function(){m.mode=b.getAttribute('data-xm');render();});});
     each('[data-xs]',function(c){c.addEventListener('change',function(){m.sel[c.getAttribute('data-xs')]=c.checked;render();});});
@@ -2469,7 +2678,7 @@ document.addEventListener('keydown',function(e){
   var k=e.key;
   if(APP.view==='hist'&&APP.hist.list){
     if(k==='j'||k==='ArrowDown'){e.preventDefault(); histMove(1);} else if(k==='k'||k==='ArrowUp'){e.preventDefault(); histMove(-1);}
-    else if(k==='Enter'&&!(a&&a.closest&&a.closest('button'))){e.preventDefault(); APP.hist.sel=histCur(histRows()); APP.hist.open=true; render();}
+    else if(k==='Enter'&&!(a&&a.closest&&a.closest('button,summary,a'))){e.preventDefault(); APP.hist.sel=histCur(histRows()); APP.hist.open=true; render();}
     else if(k==='Escape'&&APP.hist.open){e.preventDefault(); APP.hist.open=false; render();}
   } else if(APP.view==='scan'&&(APP.itemFilter==='log'||APP.itemFilter==='pal')){
     if(k==='j'||k==='ArrowDown'){e.preventDefault(); curMove(1);} else if(k==='k'||k==='ArrowUp'){e.preventDefault(); curMove(-1);}
@@ -2477,7 +2686,7 @@ document.addEventListener('keydown',function(e){
     else if(k==='Escape'&&curOpen()){e.preventDefault(); curToggle(false);}
   }
 });
-window.__pchk = { APP: APP, CFG: CFG, SESS: SESS, sess: sess, plById: plById, lineDone: lineDone, plStats: plStats, lineKey: lineKey, watchList: watchList, buildResult: buildResult, navTo: navTo };
+window.__pchk = { APP: APP, CFG: CFG, SESS: SESS, sess: sess, plById: plById, lineDone: lineDone, plStats: plStats, lineKey: lineKey, watchList: watchList, buildResult: buildResult, navTo: navTo, palSummary: palSummary };
 
 </script>
 </body>
