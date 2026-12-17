@@ -714,8 +714,10 @@ async function makeFirebaseDB() {
       return b.commit();
     },
     /** Hasil yang selesai sejak `ms` (untuk dashboard produktivitas). Baca = jumlah hasil di periode itu. */
-    getResultsSince: async function (ms) {
-      var qs = await F.getDocs(F.query(F.collection(db, 'results'), F.where('finishedAt', '>=', F.Timestamp.fromMillis(ms))));
+    getResultsSince: async function (ms, untilMs) {
+      var cond = [F.where('finishedAt', '>=', F.Timestamp.fromMillis(ms))];
+      if (untilMs) cond.push(F.where('finishedAt', '<', F.Timestamp.fromMillis(untilMs)));   // batas atas: tidak ikut membaca bulan ini
+      var qs = await F.getDocs(F.query.apply(null, [F.collection(db, 'results')].concat(cond)));
       var out = [];
       qs.forEach(function (d) { var x = d.data(); x.pl = x.pl || d.id; ['startedAt', 'finishedAt', 'submittedAt'].forEach(function (k) { x[k] = toMs(x[k]); }); out.push(x); });
       return out;
@@ -2120,7 +2122,9 @@ function openExport(){
 /* ================= Dashboard: PL terbuka + produktivitas checker ================= */
 APP.dash={period:'today',loading:false,err:'',list:null,key:'',at:0};
 function dayStart(t){var d=new Date(t); d.setHours(0,0,0,0); return d.getTime();}
-function periodStart(p){var n=new Date(); if(p==='today') return dayStart(n); if(p==='7d') return dayStart(n.getTime()-6*86400000); return new Date(n.getFullYear(),n.getMonth(),1).getTime();}
+function periodStart(p){var n=new Date(); if(p==='today') return dayStart(n); if(p==='7d') return dayStart(n.getTime()-6*86400000); if(p==='prev') return new Date(n.getFullYear(),n.getMonth()-1,1).getTime(); return new Date(n.getFullYear(),n.getMonth(),1).getTime();}
+/** Batas atas periode (eksklusif); 0 = sampai sekarang. "Bulan lalu" berhenti di tanggal 1 bulan ini. */
+function periodEnd(p){var n=new Date(); return p==='prev'?new Date(n.getFullYear(),n.getMonth(),1).getTime():0;}
 /** Cache hasil submit per periode (5 menit), dipakai bersama Dashboard & History: hemat kuota baca. */
 var RC={};
 function fetchResults(period,force){
@@ -2128,7 +2132,7 @@ function fetchResults(period,force){
   if(!force&&c.list&&c.key===key&&now()-c.at<5*60000) return Promise.resolve(c);
   if(c.loading) return c.p;
   c.loading=true; c.err='';
-  c.p=DB.getResultsSince(periodStart(period)).then(function(l){c.list=l; c.key=key; c.at=now();},
+  c.p=DB.getResultsSince(periodStart(period),periodEnd(period)).then(function(l){c.list=l; c.key=key; c.at=now();},
     function(e){c.err=(e.code||e.message)+(e.code==='resource-exhausted'?' (kuota Firestore habis)':'');}).then(function(){c.loading=false; return c;});
   return c.p;
 }
@@ -2306,8 +2310,8 @@ function vHist(){
   var top=topbar('<div class="tsearch has-search">'+ICON.search+'<label class="sr" for="qh">Cari history</label><input id="qh" value="'+esc(H.q)+'" placeholder="Cari No. PL, OR, customer, atau checker"></div>');
   var h='<div class="crumb">Operasional <span>/</span> <b>History Pengecekan</b></div>';
   var arc=H.period==='arc', A=APP.arc, ac=arc&&H.ym?A.cache[H.ym]:null;
-  h+='<div class="doc-head"><div><h1>History Pengecekan</h1><div class="muted">'+(arc?'Dari file arsip Spreadsheet (hanya baca)':'Picking list yang sudah disubmit checker')+(H.at?' · dimuat '+hhmm(H.at).slice(0,5):'')+'</div></div>'+
-    '<div class="doc-act"><div class="seg" role="group" aria-label="Periode">'+[['today','Hari ini'],['7d','7 hari'],['month','Bulan ini'],['arc','Arsip']].map(function(x){return '<button type="button" data-hper="'+x[0]+'" aria-pressed="'+(H.period===x[0])+'">'+x[1]+'</button>';}).join('')+'</div>'+
+  h+='<div class="doc-head"><div><h1>History Pengecekan</h1><div class="muted">'+(arc?'Dari file arsip Spreadsheet (hanya baca)':H.period==='prev'?'Picking list yang disubmit '+ymLabel(new Date(periodStart('prev')).getFullYear()+'-'+('0'+(new Date(periodStart('prev')).getMonth()+1)).slice(-2))+' (lebih lama: file arsip di Drive)':'Picking list yang sudah disubmit checker')+(H.at?' · dimuat '+hhmm(H.at).slice(0,5):'')+'</div></div>'+
+    '<div class="doc-act"><div class="seg" role="group" aria-label="Periode">'+[['today','Hari ini'],['7d','7 hari'],['month','Bulan ini'],['prev','Bulan lalu']].map(function(x){return '<button type="button" data-hper="'+x[0]+'" aria-pressed="'+(H.period===x[0])+'">'+x[1]+'</button>';}).join('')+'</div>'+
     '<button type="button" class="iconbtn" id="bHistRe" aria-label="Muat ulang" title="Muat ulang">'+IC2.sync+'</button>'+
     (arc?'':'<button type="button" class="btn" id="bHistX">'+IC2.xls+'Export</button>')+'</div></div>';
   if(arc&&A.months&&A.months.length) h+='<div class="hsrc"><label for="hYm" class="muted">Bulan arsip</label><select id="hYm">'+
@@ -2481,7 +2485,7 @@ function bind(){
       if(ra&&!ra._det&&!ra._detLoading&&!ra._detErr) APP._arcT=setTimeout(function(){ if(APP.view==='hist'&&H.open&&histCur(histRows())===ida) loadArcDetail(ra); },300); }
     on('bHistRe','click',function(){loadHist(true);});
     on('bHistX','click',function(){ var R=histRows(); if(!R.rows.length){toast('Tidak ada data untuk diexport.');return;}
-      downloadBlob(resultsWorkbook(R.rows),'History Cek '+({today:'hari ini','7d':'7 hari',month:'bulan ini'}[H.period])+' '+stamp()+'.xlsx'); toast('Excel diunduh: '+R.rows.length+' PL.'); });
+      downloadBlob(resultsWorkbook(R.rows),'History Cek '+({today:'hari ini','7d':'7 hari',month:'bulan ini',prev:'bulan lalu'}[H.period])+' '+stamp()+'.xlsx'); toast('Excel diunduh: '+R.rows.length+' PL.'); });
     each('[data-hst]',function(b){b.addEventListener('click',function(){H.st=b.getAttribute('data-hst'); H.sel=null; render();});});
     each('[data-hr]',function(r){r.addEventListener('click',function(){var id=r.getAttribute('data-hr'); if(H.sel===id&&H.open){H.open=false;} else {H.sel=id; H.open=true;} render();});});
     each('[data-hmove]',function(b){b.addEventListener('click',function(e){e.stopPropagation(); histMove(Number(b.getAttribute('data-hmove')));});});
